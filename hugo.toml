@@ -1,0 +1,18 @@
+baseURL = 'https://psha.org.ru/tll/'
+relateiveURLs = true
+locale = 'en-us'
+title = 'TLL Documentation'
+theme = 'book'
+
+[security.exec]
+allow = ['rst2html']
+
+[markup.goldmark.renderer]
+unsafe = true
+
+[markup.rst]
+syntaxHighlight = 'short'
+
+[markup]
+  [markup.highlight]
+    noClasses = false
