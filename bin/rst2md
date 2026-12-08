@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+
+import sys
+import yaml
+
+from docutils import core, nodes, writers
+from typing import final
+
+import snakemd as md
+
+class MDList(md.MDList):
+    def append(self, node: md.Block):
+        self._items.append(node)
+
+    def __str__(self) -> str:
+        output = []
+        i = 1
+        for item in self._items:
+            prefix = f'{i}. ' if self._ordered else '- '
+            space = " " * self._get_indent_size(self._ordered, i)
+            output.append(prefix + '\n'.join([space + s for s in str(item).split('\n')])[len(space):])
+            i += 1
+        mdlist = "\n".join(output)
+        return mdlist
+
+class Paragraph(md.Paragraph):
+    def append(self, node: md.Element):
+        self._content.append(node)
+
+class Blocks(md.Block):
+    """
+    List of blocks, same as in Document
+    """
+
+    def __init__(self):
+        self._content: list[md.Block] = []
+
+    def __str__(self) -> str:
+        return "\n\n".join(str(item) for item in self._content)
+
+    def __repr__(self) -> str:
+        return f"Blocks(content={self._content!r})"
+
+    def append(self, node: md.Block):
+        self._content.append(node)
+
+class Link(md.Element):
+    def __init__(self, name: str, target: str):
+        self._name : str = name
+        self._target : str = target
+
+    def __str__(self) -> str:
+        return f'[{self._name}]({self._target})'
+
+    def __repr__(self) -> str:
+        return f'Link(name={self._name}, target={self._target})'
+
+class Document(md.Document):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+
+        self._meta : dict[str, object] = {}
+
+    def __str__(self) -> str:
+        meta = ''
+        if self._meta:
+            meta = f'---\n{yaml.dump(self._meta)}---\n\n'
+
+        return meta + super().__str__()
+
+    def set_meta(self, k: str, v: object):
+        self._meta[k] = v
+
+    def append(self, node):
+        self.add_block(node)
+
+@final
+class SnakeMDTranslator(nodes.NodeVisitor):
+    def __init__(self, document: nodes.document):
+        super().__init__(document)
+        self._doc = Document()
+        self._level = 1
+        self._stack : list[MDList | Paragraph] = []
+        self._node : None | Paragraph | MDList = None
+
+    def visit_section(self, node):
+        self._level += 1
+
+    def depart_section(self, node):
+        self._level -= 1
+
+    def visit_title(self, node: nodes.Node):
+        #print(node, file=sys.stderr)
+        level = max(1, min(self._level, 6))
+        self._doc.add_heading(node.astext(), level=level)
+        raise nodes.SkipChildren  # Text already extracted via astext()
+
+    def visit_subtitle(self, node: nodes.Node):
+        raise nodes.SkipChildren
+
+    def depart_subtitle(self, node):
+        pass
+
+    # --- Paragraphs ---
+    def visit_paragraph(self, node: nodes.Node):
+        self._push(Paragraph([]))
+
+    def depart_paragraph(self, node):
+        self._pop()
+        pass
+
+    def _push(self, node):
+        if self._node:
+            self._stack.append(self._node)
+            self._node.append(node)
+        else:
+            self._doc.add_block(node)
+        self._node = node
+
+    def _pop(self):
+        self._node = self._stack.pop(-1) if self._stack else None
+
+    # --- Unordered Lists ---
+    def visit_bullet_list(self, node):
+        self._push(MDList([]))
+
+    def depart_bullet_list(self, node):
+        self._pop()
+
+    def visit_enumerated_list(self, node):
+        self._push(MDList([], ordered=True))
+
+    def depart_enumerated_list(self, node):
+        self._pop()
+
+    # --- Code Blocks ---
+    def visit_literal_block(self, node: nodes.Node):
+        lang = (node.get("classes", [])[1:][:1] or [""])[0]
+        (self._doc if not self._node else self._node).append(md.Code(node.astext(), lang=lang))
+        raise nodes.SkipChildren
+
+    def visit_list_item(self, node):
+        self._push(Blocks())
+
+    def depart_list_item(self, node):
+        self._pop()
+
+    def _push_inline(self, node: nodes.Node, **kw):
+        self._node.append(md.Inline(node.astext(), **kw))
+        raise nodes.SkipChildren
+
+    def visit_emphasis(self, node: nodes.Node): self._push_inline(node, italics=True)
+    def visit_strong(self, node: nodes.Node): self._push_inline(node, bold=True)
+    def visit_literal(self, node: nodes.Node): self._push_inline(node, code=True)
+    def visit_Text(self, node: nodes.Node): self._push_inline(node)
+
+    def visit_reference(self, node: nodes.reference):
+        print(f'>>> Ref {node!r}, {node.__dict__}', file=sys.stderr)
+        dest : None | str = node.attributes.get('refuri')
+        if not dest:
+            dest = '#' + node.attributes.get('refid', '')
+        self._node.append(Link(node.astext(), dest))
+        raise nodes.SkipChildren
+
+
+    def unknown_visit(self, node):
+        print(f"Unknown {node!r}", file=sys.stderr)
+        pass
+
+    def unknown_departure(self, node):
+        pass
+
+    def visit_comment(self, node: nodes.Node):
+        raise nodes.SkipNode
+
+    def visit_docinfo(self, node: nodes.Node):
+        #print(f'Docinfo {node!r}, {node.__dict__}', file=sys.stderr)
+        for f in node.children:
+            if isinstance(f, nodes.field):
+                name = f.children[0].astext()
+                values = [i.astext() for i in f.children[1:]]
+            elif isinstance(f, nodes.Bibliographic):
+                name = f.__class__.__name__
+                values = [i.astext() for i in f.children]
+            if len(values) == 1:
+                self._doc.set_meta(name, values[0])
+            else:
+                self._doc.set_meta(name, values)
+            #print(f'  Field {f!r}')
+        raise nodes.SkipNode
+
+
+class SnakeMDWriter(writers.Writer):
+    def translate(self):
+        visitor = SnakeMDTranslator(self.document)
+        self.document.walkabout(visitor)
+        self.output = str(visitor._doc)
+
+body = '''
+Test
+====
+
+:authors: a, b, c
+:some-tag: value
+:version: 1.2.3
+
+Some text
+
+Lists
+-----
+
+Subsection
+~~~~~~~~~~
+
+- a ``a``
+
+  some text
+
+  long text
+
+- b *b*
+
+  * **c**
+  * d
+
+- e
+
+  1. one
+  2. two
+
+.. code:: yaml
+
+  {a: b}
+'''
+
+
+print(core.publish_string(source=open(sys.argv[1]).read(), source_path=sys.argv[1], writer=SnakeMDWriter()).decode('utf-8'))
+#print(core.publish_string(source=body, writer=SnakeMDWriter()).decode('utf-8'))
