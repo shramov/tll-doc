@@ -1,0 +1,9 @@
+<ul>
+  {{ range .Page.Pages }}
+    {{ if .IsPage }}
+      <li>
+        <a href="{{ .RelPermalink }}">{{ partial "docs/title" . }}</a> - {{ with .Params.subtitle }}{{ . }}{{ end }}
+      </li>
+    {{ end }}
+  {{ end }}
+</ul>
